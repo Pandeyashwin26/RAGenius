@@ -1,0 +1,99 @@
+# Docker Compose for local development and testing
+
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: ragenius-db
+    environment:
+      POSTGRES_DB: ragenius
+      POSTGRES_USER: ragenius
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ragenius"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis for caching
+  redis:
+    image: redis:7-alpine
+    container_name: ragenius-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # RAGenius API
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ragenius-api
+    environment:
+      - DATABASE_URL=postgresql://ragenius:${DB_PASSWORD:-changeme}@postgres:5432/ragenius
+      - REDIS_URL=redis://redis:6379/0
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - ENVIRONMENT=development
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./uploads:/app/uploads
+      - ./data:/app/data
+    command: uvicorn api.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Streamlit UI (optional)
+  streamlit:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ragenius-streamlit
+    environment:
+      - DATABASE_URL=postgresql://ragenius:${DB_PASSWORD:-changeme}@postgres:5432/ragenius
+      - REDIS_URL=redis://redis:6379/0
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - ENVIRONMENT=development
+    ports:
+      - "8501:8501"
+    depends_on:
+      - postgres
+      - redis
+      - api
+    volumes:
+      - ./uploads:/app/uploads
+      - ./data:/app/data
+    command: streamlit run app.py --server.port=8501 --server.address=0.0.0.0
+
+  # Nginx reverse proxy
+  nginx:
+    image: nginx:alpine
+    container_name: ragenius-nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deployment/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./deployment/ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - api
+      - streamlit
+
+volumes:
+  postgres_data:
+  redis_data:
